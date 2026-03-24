@@ -1,11 +1,13 @@
-import type { FastifyPluginAsync, FastifyRequest, RouteHandlerMethod } from 'fastify'
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest, RouteHandlerMethod } from 'fastify'
 import { fastifyPlugin } from 'fastify-plugin'
 import { type AuthenticateCallback, type AuthenticateOptions, AuthenticationRoute } from './AuthenticationRoute'
+import { type AuthResult, sanitizeInfo } from './AuthResult'
 import { CreateInitializePlugin } from './CreateInitializePlugin'
 import { SecureSessionManager } from './session-managers/SecureSessionManager'
 import type { AnyStrategy } from './strategies/index'
 import type { Strategy } from './strategies/base'
 import { SessionStrategy } from './strategies/SessionStrategy'
+import { types } from 'node:util'
 
 export type SerializeFunction<User = any, SerializedUser = any> = (
   user: User,
@@ -333,6 +335,153 @@ export class Authenticator {
     const result = await this.runStack(this.infoTransformers, info, request)
     // if no transformers are registered (or they all pass), the default behavior is to use the un-transformed info as-is
     return result || info
+  }
+
+  /**
+   * Programmatically authenticate a request without automatic side effects.
+   *
+   * Unlike `authenticate()` which returns a hook that automatically sends responses,
+   * this method returns an `AuthResult` object that the caller can inspect and act on.
+   *
+   * When an array of strategies is passed, they are tried in order. The first strategy
+   * to succeed stops the chain. If all strategies fail, the result contains the
+   * accumulated challenges and the highest status code.
+   *
+   * @param strategyOrStrategies strategy name(s) or instance(s) to attempt
+   * @param request the current Fastify request
+   * @param reply the current Fastify reply (unused, reserved for future use)
+   * @param options optional authentication options (e.g. scope)
+   * @returns a Promise resolving to an AuthResult describing the outcome
+   */
+  public async authenticateRequest (
+    strategyOrStrategies: string | Strategy | (string | Strategy)[],
+    request: FastifyRequest,
+    reply: FastifyReply,
+    options?: AuthenticateOptions
+  ): Promise<AuthResult> {
+    const strategies = Array.isArray(strategyOrStrategies)
+      ? strategyOrStrategies
+      : [strategyOrStrategies]
+
+    if (strategies.length === 0) {
+      return { ok: false, strategy: '', challenges: [], statusCode: 401 }
+    }
+
+    type FailureEntry = { challenge?: string; status?: number }
+    const failures: FailureEntry[] = []
+
+    for (const nameOrInstance of strategies) {
+      const name = typeof nameOrInstance === 'string'
+        ? nameOrInstance
+        : (nameOrInstance.name || nameOrInstance.constructor.name)
+
+      const prototype = typeof nameOrInstance === 'string'
+        ? this.strategies[nameOrInstance]
+        : nameOrInstance
+
+      if (!prototype) {
+        throw new Error(
+          `Unknown authentication strategy ${name}, no strategy with this name has been registered.`
+        )
+      }
+
+      const outcome = await this.runSingleStrategy(name, prototype, request, options || {})
+
+      if (outcome.type === 'success') {
+        return {
+          ok: true,
+          strategy: name,
+          user: outcome.user,
+          info: sanitizeInfo(outcome.info)
+        }
+      } else if (outcome.type === 'fail') {
+        failures.push({ challenge: outcome.challenge, status: outcome.status })
+        continue
+      } else if (outcome.type === 'error') {
+        return {
+          ok: false,
+          strategy: name,
+          error: outcome.error
+        }
+      } else if (outcome.type === 'pass') {
+        continue
+      }
+    }
+
+    // All strategies failed
+    const challenges = failures
+      .map((f) => f.challenge)
+      .filter((c): c is string => typeof c === 'string')
+
+    let statusCode: number | undefined
+    for (const f of failures) {
+      statusCode = statusCode || f.status
+    }
+
+    const lastStrategyEntry = strategies[strategies.length - 1]
+    const lastStrategyName = typeof lastStrategyEntry === 'string'
+      ? lastStrategyEntry
+      : (lastStrategyEntry.name || lastStrategyEntry.constructor.name)
+
+    return {
+      ok: false,
+      strategy: lastStrategyName,
+      statusCode: statusCode || 401,
+      challenges
+    }
+  }
+
+  private runSingleStrategy (
+    name: string,
+    prototype: AnyStrategy,
+    request: FastifyRequest,
+    options: AuthenticateOptions
+  ): Promise<
+    | { type: 'success'; user: any; info: any }
+    | { type: 'fail'; challenge?: string; status?: number }
+    | { type: 'error'; error: Error }
+    | { type: 'pass' }
+  > {
+    const strategy = Object.create(prototype) as Strategy
+
+    return new Promise((resolve, reject) => {
+      strategy.success = (user: any, info?: any) => {
+        resolve({ type: 'success', user, info })
+      }
+
+      strategy.fail = function (challengeOrStatus?: string | number, status?: number) {
+        let challenge: string | undefined
+        if (typeof challengeOrStatus === 'number') {
+          status = challengeOrStatus
+          challenge = undefined
+        } else {
+          challenge = challengeOrStatus
+        }
+        resolve({ type: 'fail', challenge, status })
+      }
+
+      strategy.redirect = (url: string, status?: number) => {
+        // Treat redirect as a success-like outcome — the caller decides whether to follow it
+        resolve({ type: 'success', user: undefined, info: { redirect: url, statusCode: status || 302 } })
+      }
+
+      strategy.pass = () => {
+        resolve({ type: 'pass' })
+      }
+
+      strategy.error = (err: Error) => {
+        resolve({ type: 'error', error: err })
+      }
+
+      try {
+        const result = strategy.authenticate(request, options)
+        if (types.isPromise(result)) {
+          result.catch((err: Error) => resolve({ type: 'error', error: err }))
+        }
+      } catch (err) {
+        resolve({ type: 'error', error: err as Error })
+      }
+    })
   }
 
   /**

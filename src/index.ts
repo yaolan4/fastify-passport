@@ -12,6 +12,7 @@ module.exports = exports = passport
 export default passport
 export { Strategy } from './strategies/base'
 export { Authenticator } from './Authenticator'
+export type { AuthResult } from './AuthResult'
 
 declare module 'fastify' {
   /**
