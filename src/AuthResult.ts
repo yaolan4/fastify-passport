@@ -3,8 +3,8 @@ import type { PassportUser } from 'fastify'
 export interface AuthResult {
   /** Whether authentication succeeded */
   ok: boolean
-  /** The name of the strategy that produced this result */
-  strategy: string
+  /** The name of the strategy that produced this result (on success/error) or all attempted strategies (on failure) */
+  strategy: string | string[]
   /** The authenticated user (on success) */
   user?: PassportUser
   /** Additional info provided by the strategy (sensitive fields redacted) */

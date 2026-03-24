@@ -418,14 +418,13 @@ export class Authenticator {
       statusCode = statusCode || f.status
     }
 
-    const lastStrategyEntry = strategies[strategies.length - 1]
-    const lastStrategyName = typeof lastStrategyEntry === 'string'
-      ? lastStrategyEntry
-      : (lastStrategyEntry.name || lastStrategyEntry.constructor.name)
+    const attemptedNames = strategies.map((s) =>
+      typeof s === 'string' ? s : (s.name || s.constructor.name)
+    )
 
     return {
       ok: false,
-      strategy: lastStrategyName,
+      strategy: attemptedNames,
       statusCode: statusCode || 401,
       challenges
     }
