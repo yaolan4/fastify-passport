@@ -3,6 +3,7 @@ import type { logIn } from './decorators/login'
 import type { logOut } from './decorators/logout'
 import type { isAuthenticated } from './decorators/is-authenticated'
 import type { isUnauthenticated } from './decorators/is-unauthenticated'
+import type { AuthContext } from './AuthContext'
 import Authenticator from './Authenticator'
 
 const passport = new Authenticator()
@@ -13,6 +14,7 @@ export default passport
 export { Strategy } from './strategies/base'
 export { Authenticator } from './Authenticator'
 export type { AuthResult } from './AuthResult'
+export type { AuthContext } from './AuthContext'
 
 declare module 'fastify' {
   /**
@@ -46,6 +48,7 @@ declare module 'fastify' {
     passport: Authenticator
     user?: PassportUser
     authInfo?: Record<string, any>
+    authContext?: AuthContext | null
     account?: PassportUser
   }
 

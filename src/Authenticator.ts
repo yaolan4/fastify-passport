@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest, RouteHandlerMeth
 import { fastifyPlugin } from 'fastify-plugin'
 import { type AuthenticateCallback, type AuthenticateOptions, AuthenticationRoute } from './AuthenticationRoute'
 import { type AuthResult, sanitizeInfo } from './AuthResult'
+import { extractUserId, extractScopes } from './AuthContext'
 import { CreateInitializePlugin } from './CreateInitializePlugin'
 import { SecureSessionManager } from './session-managers/SecureSessionManager'
 import type { AnyStrategy } from './strategies/index'
@@ -359,16 +360,25 @@ export class Authenticator {
     reply: FastifyReply,
     options?: AuthenticateOptions
   ): Promise<AuthResult> {
+    const start = Date.now()
     const strategies = Array.isArray(strategyOrStrategies)
       ? strategyOrStrategies
       : [strategyOrStrategies]
 
     if (strategies.length === 0) {
-      return { ok: false, strategy: '', challenges: [], statusCode: 401 }
+      const result: AuthResult = { ok: false, strategy: '', challenges: [], statusCode: 401 }
+      request.authContext = {
+        strategy: [],
+        elapsedMs: Date.now() - start,
+        status: 'rejected',
+        attempts: 0
+      }
+      return result
     }
 
     type FailureEntry = { challenge?: string; status?: number }
     const failures: FailureEntry[] = []
+    let attemptCount = 0
 
     for (const nameOrInstance of strategies) {
       const name = typeof nameOrInstance === 'string'
@@ -385,24 +395,41 @@ export class Authenticator {
         )
       }
 
+      attemptCount++
       const outcome = await this.runSingleStrategy(name, prototype, request, options || {})
 
       if (outcome.type === 'success') {
-        return {
+        const result: AuthResult = {
           ok: true,
           strategy: name,
           user: outcome.user,
           info: sanitizeInfo(outcome.info)
         }
+        request.authContext = {
+          strategy: name,
+          elapsedMs: Date.now() - start,
+          status: 'authenticated',
+          userId: extractUserId(outcome.user),
+          scopes: extractScopes(outcome.info),
+          attempts: attemptCount
+        }
+        return result
       } else if (outcome.type === 'fail') {
         failures.push({ challenge: outcome.challenge, status: outcome.status })
         continue
       } else if (outcome.type === 'error') {
-        return {
+        const result: AuthResult = {
           ok: false,
           strategy: name,
           error: outcome.error
         }
+        request.authContext = {
+          strategy: name,
+          elapsedMs: Date.now() - start,
+          status: 'rejected',
+          attempts: attemptCount
+        }
+        return result
       } else if (outcome.type === 'pass') {
         continue
       }
@@ -422,12 +449,19 @@ export class Authenticator {
       typeof s === 'string' ? s : (s.name || s.constructor.name)
     )
 
-    return {
+    const result: AuthResult = {
       ok: false,
       strategy: attemptedNames,
       statusCode: statusCode || 401,
       challenges
     }
+    request.authContext = {
+      strategy: attemptedNames,
+      elapsedMs: Date.now() - start,
+      status: 'rejected',
+      attempts: attemptCount
+    }
+    return result
   }
 
   private runSingleStrategy (

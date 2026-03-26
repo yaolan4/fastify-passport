@@ -3,6 +3,7 @@ import type { Authenticator } from './Authenticator'
 import type { AnyStrategy } from './strategies'
 import type { Strategy } from './strategies/base'
 import { AuthenticationError } from './errors'
+import { extractUserId, extractScopes } from './AuthContext'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { types } from 'node:util'
 
@@ -106,18 +107,34 @@ export class AuthenticationRoute<StrategyOrStrategies extends string | Strategy 
     if (!request.passport) {
       throw new Error('passport.initialize() plugin not in use')
     }
+    const start = Date.now()
+    const attemptedStrategies: string[] = []
     // accumulator for failures from each strategy in the chain
     const failures: FailureObject[] = []
 
     for (const nameOrInstance of this.strategies) {
+      const strategyName = this.getStrategyName(nameOrInstance)
+      attemptedStrategies.push(strategyName)
       try {
-        return await this.attemptStrategy(
+        const result = await this.attemptStrategy(
           failures,
-          this.getStrategyName(nameOrInstance),
+          strategyName,
           this.getStrategy(nameOrInstance),
           request,
           reply
         )
+        // Strategy succeeded — set authContext
+        const userProperty = this.options.assignProperty || this.authenticator.userProperty
+        const user = request[userProperty as keyof typeof request]
+        request.authContext = {
+          strategy: strategyName,
+          elapsedMs: Date.now() - start,
+          status: 'authenticated',
+          userId: extractUserId(user),
+          scopes: extractScopes(request.authInfo),
+          attempts: attemptedStrategies.length
+        }
+        return result
       } catch (e) {
         if (e === Unhandled) {
           continue
@@ -127,7 +144,14 @@ export class AuthenticationRoute<StrategyOrStrategies extends string | Strategy 
       }
     }
 
-    return this.onAllFailed(failures, request, reply)
+    const result = await this.onAllFailed(failures, request, reply)
+    request.authContext = {
+      strategy: attemptedStrategies,
+      elapsedMs: Date.now() - start,
+      status: 'rejected',
+      attempts: attemptedStrategies.length
+    }
+    return result
   }
 
   attemptStrategy (
