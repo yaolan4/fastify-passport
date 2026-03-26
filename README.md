@@ -231,6 +231,99 @@ fastify.get(
 )
 ```
 
+### authenticateRequest(strategy: string | Strategy | (string | Strategy)[], request: FastifyRequest, reply: FastifyReply, options?: AuthenticateOptions)
+
+Returns a `Promise<AuthResult>` that resolves with the outcome of authentication. Unlike `.authenticate()`, this method does **not** automatically send a response — it gives the handler full control over what happens next.
+
+This is useful when you need to:
+
+- Try multiple authentication methods with custom fallback logic
+- Provide richer error responses based on _why_ authentication failed
+- Make runtime decisions about authentication (e.g., skip auth for certain conditions)
+- Call authentication multiple times in a single request
+
+```js
+server.get('/api/data', async (request, reply) => {
+  const result = await fastifyPassport.authenticateRequest(
+    ['session', 'bearer', 'api-key'],
+    request,
+    reply
+  )
+
+  if (!result.ok) {
+    // Custom error response with details
+    return reply.code(result.statusCode || 401).send({
+      error: 'Authentication required',
+      challenges: result.challenges,
+      strategies_tried: result.strategy
+    })
+  }
+
+  // result.user is available — the handler decides what to do
+  return { data: 'secret', user: result.user }
+})
+```
+
+**`AuthResult` shape:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `ok` | `boolean` | Whether authentication succeeded |
+| `strategy` | `string \| string[]` | Winning strategy name (success) or all attempted names (failure) |
+| `user` | `PassportUser \| undefined` | Authenticated user on success |
+| `info` | `unknown` | Strategy-provided info (sensitive fields redacted) |
+| `statusCode` | `number \| undefined` | Suggested HTTP status code on failure |
+| `error` | `Error \| undefined` | Internal strategy error, if any |
+| `challenges` | `string[] \| undefined` | WWW-Authenticate challenge strings |
+
+**Important differences from `.authenticate()`:**
+- Does **not** set `request.user` or write to the session — call `request.logIn(result.user)` if needed
+- Does **not** send a response on failure — the handler must send its own response
+- Sensitive fields in `info` (tokens, passwords) are automatically redacted
+
+#### When to use `.authenticate()` vs `.authenticateRequest()`
+
+| Use case | Recommended API |
+|----------|----------------|
+| Simple route protection (pass/fail) | `.authenticate()` as preValidation hook |
+| Redirect on success/failure | `.authenticate()` with `successRedirect`/`failureRedirect` |
+| Custom error responses | `.authenticateRequest()` |
+| Conditional/multi-strategy logic | `.authenticateRequest()` |
+| Audit logging of auth outcomes | Either — both populate `request.authContext` |
+
+### request.authContext
+
+After any authentication (hook-based or programmatic), `request.authContext` is populated with a summary of what happened. This is safe to log and useful for metrics.
+
+```js
+server.get('/api/data', async (request, reply) => {
+  await fastifyPassport.authenticateRequest('api-key', request, reply)
+
+  console.log(request.authContext)
+  // {
+  //   strategy: 'api-key',
+  //   elapsedMs: 3,
+  //   status: 'authenticated',
+  //   userId: '42',
+  //   scopes: ['read', 'write'],
+  //   attempts: 1
+  // }
+})
+```
+
+**`AuthContext` shape:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `strategy` | `string \| string[]` | Winning strategy (success) or all attempted (failure) |
+| `elapsedMs` | `number` | Authentication duration in milliseconds |
+| `status` | `'authenticated' \| 'rejected'` | Outcome |
+| `userId` | `string \| undefined` | Extracted from `user.id` or `user._id` |
+| `scopes` | `string[] \| undefined` | Extracted from strategy info if available |
+| `attempts` | `number` | Number of strategies tried |
+
+`authContext` is `null` on routes where no authentication runs. It contains no tokens, passwords, or full user objects — only safe identifiers. If `authenticateRequest()` is called multiple times in one request, `authContext` reflects the latest call.
+
 ### authorize(strategy: string | Strategy | (string | Strategy)[], options: AuthenticateOptions = {}, callback?: AuthenticateCallback)
 
 Returns a hook that will authorize a third-party account using the given `strategy`, with optional `options`. Intended for use as a `preValidation` hook on any route. `.authorize` has the same API as `.authenticate`, but has one key difference: it doesn't modify the logged in user's details. Instead, if authorization is successful, the result provided by the strategy's verify callback will be assigned to `request.account`. The existing login session and `request.user` will be unaffected.
